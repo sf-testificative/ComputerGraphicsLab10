@@ -1,37 +1,39 @@
 #ifndef GLWIDGET_H
 #define GLWIDGET_H
-#include <QOpenGLWidget>
-#include <QOpenGLFunctions_3_3_Core>
-#include <GL/gl.h>
 
-class GLWidget : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core
+#include <QOpenGLWidget>
+#include <QOpenGLFunctions_3_3_Compatibility>
+
+class GLWidget : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Compatibility
 {
     Q_OBJECT
 
 public:
     explicit GLWidget(QWidget *parent = nullptr);
     ~GLWidget() override;
-    GLuint VAO = 0;
 
 protected:
     void initializeGL() override;
+    void resizeGL(int width, int height) override;
     void paintGL() override;
-    void resizeGL(int w, int h) override;
 
 private:
-    void InitShader();
-    void InitVBO();
+    GLuint VBO;
+    GLuint Program;
+
+    GLint coordLocation;
+
+    bool initialized;
+    bool sceneReady;
+
+    bool InitShader();
+    bool InitVBO();
     void Draw();
-    void ShaderLog(GLuint shader);
+    void Release();
+
+    void ShaderLog(GLuint shader, const char *name);
     void ProgramLog(GLuint program);
-    void checkOpenGLerror();
-
-    void ReleaseShader();
-    void ReleaseVBO();
-    void ReleaseVAO();
-
-    GLuint Program = 0;
-    GLint  Attrib_vertex = -1;
-    GLuint VBO = 0;
+    void CheckOpenGLError(const char *where);
 };
-#endif // GLWIDGET_H
+
+#endif

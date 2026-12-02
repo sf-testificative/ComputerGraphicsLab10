@@ -1,22 +1,27 @@
+#include "glwidget.h"
+
 #include <QApplication>
 #include <QSurfaceFormat>
-#include "glwidget.h"
 
 int main(int argc, char *argv[])
 {
     QSurfaceFormat format;
+
+    format.setRenderableType(QSurfaceFormat::OpenGL);
     format.setVersion(3, 3);
-    format.setProfile(QSurfaceFormat::CoreProfile);
+    format.setProfile(QSurfaceFormat::CompatibilityProfile);
     format.setDepthBufferSize(24);
-    format.setStencilBufferSize(8);
+    format.setOption(QSurfaceFormat::DeprecatedFunctions);
+
     QSurfaceFormat::setDefaultFormat(format);
 
     QApplication app(argc, argv);
 
-    GLWidget w;
-    w.resize(600, 600);
-    w.setWindowTitle("Lab 10");
-    w.show();
+    GLWidget window;
+
+    window.resize(600, 600);
+    window.setWindowTitle(QStringLiteral("Зелёный треугольник"));
+    window.show();
 
     return app.exec();
 }

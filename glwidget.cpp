@@ -1,203 +1,372 @@
 #include "glwidget.h"
 
-#include <iostream>
+#include <QDebug>
+#include <QOpenGLContext>
+#include <QSurfaceFormat>
+#include <QString>
+
 #include <vector>
 
-struct Vertex { GLfloat x; GLfloat y; };
+GLWidget::GLWidget(QWidget *parent)
+    : QOpenGLWidget(parent),
+      VBO(0),
+      Program(0),
+      coordLocation(-1),
+      initialized(false),
+      sceneReady(false)
+{
+}
 
-static const char* VertexShaderSource = R"(
-#version 330 core
+GLWidget::~GLWidget()
+{
+    if (!context() || !context()->isValid())
+        return;
+
+    makeCurrent();
+    Release();
+    doneCurrent();
+}
+
+void GLWidget::initializeGL()
+{
+    if (!initializeOpenGLFunctions()) {
+        qWarning() << "Не удалось инициализировать функции OpenGL 3.3 Compatibility";
+        return;
+    }
+
+    initialized = true;
+
+    qDebug() << "OpenGL version:"
+             << reinterpret_cast<const char *>(glGetString(GL_VERSION));
+    CheckOpenGLError("glGetString(GL_VERSION)");
+
+    qDebug() << "OpenGL renderer:"
+             << reinterpret_cast<const char *>(glGetString(GL_RENDERER));
+    CheckOpenGLError("glGetString(GL_RENDERER)");
+
+    qDebug() << "GLSL version:"
+             << reinterpret_cast<const char *>(glGetString(GL_SHADING_LANGUAGE_VERSION));
+    CheckOpenGLError("glGetString(GL_SHADING_LANGUAGE_VERSION)");
+
+    qDebug() << "OpenGL profile:"
+             << context()->format().profile();
+
+    if (!InitShader()) {
+        Release();
+        return;
+    }
+
+    if (!InitVBO()) {
+        Release();
+        return;
+    }
+
+    sceneReady = true;
+}
+
+void GLWidget::resizeGL(int width, int height)
+{
+    if (!initialized)
+        return;
+
+    glViewport(0, 0, width, height);
+    CheckOpenGLError("glViewport");
+}
+
+void GLWidget::paintGL()
+{
+    if (!initialized)
+        return;
+
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    CheckOpenGLError("glClearColor");
+
+    glClear(GL_COLOR_BUFFER_BIT);
+    CheckOpenGLError("glClear");
+
+    if (sceneReady)
+        Draw();
+}
+
+bool GLWidget::InitShader()
+{
+    const char *vertexShaderSource = R"(#version 330 core
 in vec2 coord;
-void main() {
+void main()
+{
     gl_Position = vec4(coord, 0.0, 1.0);
 }
 )";
 
-static const char* FragShaderSource = R"(
-#version 330 core
+    const char *fragmentShaderSource = R"(#version 330 core
 out vec4 color;
-void main() {
-    color = vec4(0, 1, 0, 1);
+void main()
+{
+    color = vec4(0.0, 1.0, 0.0, 1.0);
 }
 )";
 
-GLWidget::GLWidget(QWidget *parent) : QOpenGLWidget(parent) {}
+    GLuint vertexShader = glCreateShader(GL_VERTEX_SHADER);
+    CheckOpenGLError("glCreateShader(GL_VERTEX_SHADER)");
 
-GLWidget::~GLWidget()
-{
-    makeCurrent();
-    ReleaseShader();
-    ReleaseVBO();
-    ReleaseVAO();
-    doneCurrent();
-}
-
-void GLWidget::ReleaseVBO()
-{
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glDeleteBuffers(1, &VBO);
-}
-
-void GLWidget::ReleaseShader()
-{
-    glUseProgram(0);
-    glDeleteProgram(Program);
-}
-
-void GLWidget::ReleaseVAO()
-{
-    if (VAO) {
-        glDeleteVertexArrays(1, &VAO);
-        checkOpenGLerror();
-    }
-}
-
-void GLWidget::ShaderLog(GLuint shader)
-{
-    GLint infologLen = 0;
-    glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &infologLen);
-    if (infologLen > 1)
-    {
-        GLint charsWritten = 0;
-        std::vector<char> infoLog(infologLen);
-        glGetShaderInfoLog(shader, infologLen, &charsWritten, infoLog.data());
-        std::cout << "InfoLog: " << infoLog.data() << std::endl;
+    if (vertexShader == 0) {
+        qWarning() << "Не удалось создать вершинный шейдер";
+        return false;
     }
 
-    GLint status = 0;
-    glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
-    if (status != GL_TRUE)
-    {
-        std::cerr << "Shader compilation failed" << std::endl;
+    glShaderSource(vertexShader, 1, &vertexShaderSource, nullptr);
+    CheckOpenGLError("glShaderSource(vertex)");
+
+    glCompileShader(vertexShader);
+    CheckOpenGLError("glCompileShader(vertex)");
+
+    ShaderLog(vertexShader, "Vertex");
+
+    GLint status = GL_FALSE;
+    glGetShaderiv(vertexShader, GL_COMPILE_STATUS, &status);
+    CheckOpenGLError("glGetShaderiv(vertex, GL_COMPILE_STATUS)");
+
+    if (status != GL_TRUE) {
+        qWarning() << "Ошибка компиляции вершинного шейдера";
+        glDeleteShader(vertexShader);
+        CheckOpenGLError("glDeleteShader(vertex)");
+        return false;
     }
-}
 
-void GLWidget::ProgramLog(GLuint program)
-{
-    GLint logLen = 0;
-    glGetProgramiv(program, GL_INFO_LOG_LENGTH, &logLen);
-    if (logLen > 1)
-    {
-        std::vector<char> log(logLen);
-        glGetProgramInfoLog(program, logLen, nullptr, log.data());
-        std::cerr << "Program log: " << log.data() << std::endl;
+    GLuint fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
+    CheckOpenGLError("glCreateShader(GL_FRAGMENT_SHADER)");
+
+    if (fragmentShader == 0) {
+        qWarning() << "Не удалось создать фрагментный шейдер";
+        glDeleteShader(vertexShader);
+        CheckOpenGLError("glDeleteShader(vertex)");
+        return false;
     }
-}
 
-void GLWidget::checkOpenGLerror()
-{
-    GLenum err;
-    while ((err = glGetError()) != GL_NO_ERROR)
-    {
-        std::cerr << "OpenGL error: 0x" << std::hex << err << std::dec << std::endl;
+    glShaderSource(fragmentShader, 1, &fragmentShaderSource, nullptr);
+    CheckOpenGLError("glShaderSource(fragment)");
+
+    glCompileShader(fragmentShader);
+    CheckOpenGLError("glCompileShader(fragment)");
+
+    ShaderLog(fragmentShader, "Fragment");
+
+    glGetShaderiv(fragmentShader, GL_COMPILE_STATUS, &status);
+    CheckOpenGLError("glGetShaderiv(fragment, GL_COMPILE_STATUS)");
+
+    if (status != GL_TRUE) {
+        qWarning() << "Ошибка компиляции фрагментного шейдера";
+        glDeleteShader(vertexShader);
+        CheckOpenGLError("glDeleteShader(vertex)");
+        glDeleteShader(fragmentShader);
+        CheckOpenGLError("glDeleteShader(fragment)");
+        return false;
     }
-}
-
-void GLWidget::InitShader()
-{
-    GLuint vShader = glCreateShader(GL_VERTEX_SHADER);
-    glShaderSource(vShader, 1, &VertexShaderSource, NULL);
-    glCompileShader(vShader);
-    std::cout << "vertex shader " << std::endl;
-    ShaderLog(vShader);
-
-    GLuint fShader = glCreateShader(GL_FRAGMENT_SHADER);
-    glShaderSource(fShader, 1, &FragShaderSource, NULL);
-    glCompileShader(fShader);
-    std::cout << "fragment shader " << std::endl;
-    ShaderLog(fShader);
 
     Program = glCreateProgram();
-    glAttachShader(Program, vShader);
-    glAttachShader(Program, fShader);
+    CheckOpenGLError("glCreateProgram");
+
+    if (Program == 0) {
+        qWarning() << "Не удалось создать шейдерную программу";
+        glDeleteShader(vertexShader);
+        CheckOpenGLError("glDeleteShader(vertex)");
+        glDeleteShader(fragmentShader);
+        CheckOpenGLError("glDeleteShader(fragment)");
+        return false;
+    }
+
+    glAttachShader(Program, vertexShader);
+    CheckOpenGLError("glAttachShader(vertex)");
+
+    glAttachShader(Program, fragmentShader);
+    CheckOpenGLError("glAttachShader(fragment)");
+
     glLinkProgram(Program);
+    CheckOpenGLError("glLinkProgram");
+
     ProgramLog(Program);
 
-    GLint link_ok = 0;
-    glGetProgramiv(Program, GL_LINK_STATUS, &link_ok);
-    if (!link_ok)
-    {
-        std::cerr << "error attach shaders" << std::endl;
-        checkOpenGLerror();
-        return;
+    glGetProgramiv(Program, GL_LINK_STATUS, &status);
+    CheckOpenGLError("glGetProgramiv(GL_LINK_STATUS)");
+
+    glDeleteShader(vertexShader);
+    CheckOpenGLError("glDeleteShader(vertex)");
+
+    glDeleteShader(fragmentShader);
+    CheckOpenGLError("glDeleteShader(fragment)");
+
+    if (status != GL_TRUE) {
+        qWarning() << "Ошибка компоновки шейдерной программы";
+        glDeleteProgram(Program);
+        CheckOpenGLError("glDeleteProgram");
+        Program = 0;
+        return false;
     }
 
-    const char* attr_name = "coord";
-    Attrib_vertex = glGetAttribLocation(Program, attr_name);
-    if (Attrib_vertex == -1)
-    {
-        std::cerr << "could not bind attrib " << attr_name << std::endl;
-        checkOpenGLerror();
-        return;
+    coordLocation = glGetAttribLocation(Program, "coord");
+    CheckOpenGLError("glGetAttribLocation");
+
+    if (coordLocation == -1) {
+        qWarning() << "Не найден атрибут coord";
+        glDeleteProgram(Program);
+        CheckOpenGLError("glDeleteProgram");
+        Program = 0;
+        return false;
     }
 
-    glDeleteShader(vShader);
-    glDeleteShader(fShader);
-    checkOpenGLerror();
+    return true;
 }
 
-void GLWidget::InitVBO()
+bool GLWidget::InitVBO()
 {
-    glGenVertexArrays(1, &VAO);
-    glBindVertexArray(VAO);
-    glGenBuffers(1, &VBO);
+    struct Vertex
+    {
+        GLfloat x;
+        GLfloat y;
+    };
 
-    Vertex triangle[3] = {
+    const Vertex triangle[3] = {
         { -1.0f, -1.0f },
         {  0.0f,  1.0f },
         {  1.0f, -1.0f }
     };
 
-    glBindBuffer(GL_ARRAY_BUFFER, VBO);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(triangle), triangle, GL_STATIC_DRAW);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    checkOpenGLerror();
-}
+    glGenBuffers(1, &VBO);
+    CheckOpenGLError("glGenBuffers");
 
-void GLWidget::initializeGL()
-{
-
-    if (!initializeOpenGLFunctions())
-    {
-        std::cerr << "initializeOpenGLFunctions() failed" << std::endl;
-        return;
+    if (VBO == 0) {
+        qWarning() << "Не удалось создать VBO";
+        return false;
     }
 
-    std::cout << "OpenGL version: " << glGetString(GL_VERSION) << std::endl;
-    std::cout << "GLSL version: " << glGetString(GL_SHADING_LANGUAGE_VERSION) << std::endl;
+    glBindBuffer(GL_ARRAY_BUFFER, VBO);
+    CheckOpenGLError("glBindBuffer(GL_ARRAY_BUFFER, VBO)");
 
-    InitShader();
-    InitVBO();
+    glBufferData(GL_ARRAY_BUFFER, sizeof(triangle), triangle, GL_STATIC_DRAW);
+    CheckOpenGLError("glBufferData");
+
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    CheckOpenGLError("glBindBuffer(GL_ARRAY_BUFFER, 0)");
+
+    return true;
 }
 
 void GLWidget::Draw()
 {
-    if (Program == 0 || Attrib_vertex == -1)
-    {
+    glUseProgram(Program);
+    CheckOpenGLError("glUseProgram");
+
+    glEnableVertexAttribArray(coordLocation);
+    CheckOpenGLError("glEnableVertexAttribArray");
+
+    glBindBuffer(GL_ARRAY_BUFFER, VBO);
+    CheckOpenGLError("glBindBuffer(GL_ARRAY_BUFFER, VBO)");
+
+    glVertexAttribPointer(coordLocation, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+    CheckOpenGLError("glVertexAttribPointer");
+
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    CheckOpenGLError("glBindBuffer(GL_ARRAY_BUFFER, 0)");
+
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    CheckOpenGLError("glDrawArrays");
+
+    glDisableVertexAttribArray(coordLocation);
+    CheckOpenGLError("glDisableVertexAttribArray");
+
+    glUseProgram(0);
+    CheckOpenGLError("glUseProgram(0)");
+}
+
+void GLWidget::Release()
+{
+    if (!initialized)
         return;
+
+    if (Program != 0) {
+        glUseProgram(0);
+        CheckOpenGLError("glUseProgram(0)");
+
+        glDeleteProgram(Program);
+        CheckOpenGLError("glDeleteProgram");
+
+        Program = 0;
     }
 
-    glBindVertexArray(VAO);
-    glUseProgram(Program);
-    glEnableVertexAttribArray(Attrib_vertex);
-    glBindBuffer(GL_ARRAY_BUFFER, VBO);
-    glVertexAttribPointer(Attrib_vertex, 2, GL_FLOAT, GL_FALSE, 0, 0);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glDisableVertexAttribArray(Attrib_vertex);
-    glUseProgram(0);
-    checkOpenGLerror();
+    if (VBO != 0) {
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        CheckOpenGLError("glBindBuffer(GL_ARRAY_BUFFER, 0)");
+
+        glDeleteBuffers(1, &VBO);
+        CheckOpenGLError("glDeleteBuffers");
+
+        VBO = 0;
+    }
+
+    sceneReady = false;
+    initialized = false;
 }
 
-void GLWidget::paintGL()
+void GLWidget::ShaderLog(GLuint shader, const char *name)
 {
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    Draw();
+    GLint infologLen = 0;
+    glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &infologLen);
+    CheckOpenGLError("glGetShaderiv(GL_INFO_LOG_LENGTH)");
+
+    if (infologLen > 1) {
+        std::vector<char> infoLog(infologLen);
+        GLsizei charsWritten = 0;
+
+        glGetShaderInfoLog(shader, infologLen, &charsWritten, infoLog.data());
+        CheckOpenGLError("glGetShaderInfoLog");
+
+        qDebug().noquote() << name << "InfoLog:" << infoLog.data();
+    }
 }
 
-void GLWidget::resizeGL(int w, int h)
+void GLWidget::ProgramLog(GLuint program)
 {
-    glViewport(0, 0, w, h);
-    checkOpenGLerror();
+    GLint infologLen = 0;
+    glGetProgramiv(program, GL_INFO_LOG_LENGTH, &infologLen);
+    CheckOpenGLError("glGetProgramiv(GL_INFO_LOG_LENGTH)");
+
+    if (infologLen > 1) {
+        std::vector<char> infoLog(infologLen);
+        GLsizei charsWritten = 0;
+
+        glGetProgramInfoLog(program, infologLen, &charsWritten, infoLog.data());
+        CheckOpenGLError("glGetProgramInfoLog");
+
+        qDebug().noquote() << "Program InfoLog:" << infoLog.data();
+    }
+}
+
+void GLWidget::CheckOpenGLError(const char *where)
+{
+    for (GLenum error = glGetError(); error != GL_NO_ERROR; error = glGetError()) {
+        const char *name = "UNKNOWN_ERROR";
+
+        switch (error) {
+        case GL_INVALID_ENUM:
+            name = "GL_INVALID_ENUM";
+            break;
+        case GL_INVALID_VALUE:
+            name = "GL_INVALID_VALUE";
+            break;
+        case GL_INVALID_OPERATION:
+            name = "GL_INVALID_OPERATION";
+            break;
+        case GL_INVALID_FRAMEBUFFER_OPERATION:
+            name = "GL_INVALID_FRAMEBUFFER_OPERATION";
+            break;
+        case GL_OUT_OF_MEMORY:
+            name = "GL_OUT_OF_MEMORY";
+            break;
+        default:
+            break;
+        }
+
+        qWarning() << "OpenGL error after" << where << ":"
+                   << name << QString::number(error, 16);
+    }
 }
